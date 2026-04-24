@@ -5,7 +5,6 @@ from asyncio import get_event_loop
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from groq import Groq
-from app.config import get_settings
 
 SUPPORTED_AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".webm"}
 SUPPORTED_VIDEO = {".mp4", ".mov", ".avi", ".mkv", ".3gp"}
@@ -37,10 +36,8 @@ def _get_audio_duration(file_path: str) -> int:
         return 0
 
 
-def _transcribe_sync(file_path: str) -> tuple[str, int]:
-    """Blocking transcription — runs in thread executor."""
-    settings = get_settings()
-    client = Groq(api_key=settings.groq_api_key)
+def _transcribe_sync(file_path: str, api_key: str) -> tuple[str, int]:
+    client = Groq(api_key=api_key)
     ext = Path(file_path).suffix.lower()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -53,7 +50,7 @@ def _transcribe_sync(file_path: str) -> tuple[str, int]:
         duration = _get_audio_duration(audio_path)
 
         with open(audio_path, "rb") as f:
-            response = client.audio.transcriptions.create(
+            response = Groq(api_key=api_key).audio.transcriptions.create(
                 file=(Path(audio_path).name, f),
                 model="whisper-large-v3",
                 language="en",
@@ -63,11 +60,6 @@ def _transcribe_sync(file_path: str) -> tuple[str, int]:
     return str(response), duration
 
 
-async def transcribe_file(file_path: str) -> tuple[str, int]:
-    """
-    Accepts any supported audio/video file.
-    Returns (transcript_text, duration_seconds).
-    Runs blocking I/O in a thread pool to avoid blocking the event loop.
-    """
+async def transcribe_file(file_path: str, api_key: str) -> tuple[str, int]:
     loop = get_event_loop()
-    return await loop.run_in_executor(_executor, _transcribe_sync, file_path)
+    return await loop.run_in_executor(_executor, _transcribe_sync, file_path, api_key)

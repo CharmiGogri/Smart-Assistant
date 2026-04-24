@@ -1,31 +1,11 @@
 # Setup Guide
 
-## 1. Supabase
-
-1. Go to https://supabase.com → New project
-2. Open SQL Editor → paste contents of `backend/supabase_schema.sql` → Run
-3. Go to Project Settings → API → copy:
-   - Project URL → `SUPABASE_URL`
-   - anon/public key → `SUPABASE_ANON_KEY`
-   - service_role key → `SUPABASE_SERVICE_KEY`
-
-## 2. Telegram Bot
+## 1. Telegram Bot
 
 1. Message @BotFather on Telegram → `/newbot`
 2. Copy the token → `TELEGRAM_BOT_TOKEN`
-3. After deploying to Render, register the webhook:
-   ```
-   curl -X POST https://api.telegram.org/bot<TOKEN>/setWebhook \
-     -d url=https://your-render-app.onrender.com/webhook/<TOKEN_SUFFIX>
-   ```
-   TOKEN_SUFFIX = everything after the colon in your bot token
 
-## 3. Groq API
-
-1. Go to https://console.groq.com → API Keys → Create
-2. Copy key → `GROQ_API_KEY`
-
-## 4. Google OAuth
+## 2. Google OAuth
 
 1. Go to https://console.cloud.google.com
 2. Create a project → APIs & Services → Credentials
@@ -36,38 +16,55 @@
 5. Copy Client ID → `NEXT_PUBLIC_GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_ID`
 6. Copy Client Secret → `GOOGLE_CLIENT_SECRET`
 
-## 5. Backend (Render)
+## 3. Backend (Render)
 
-1. Push `backend/` folder to a GitHub repo
-2. Go to https://render.com → New Web Service
-3. Connect repo, set:
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-4. Add all env vars from `.env.example`
-5. Set `FRONTEND_URL` to your Vercel URL
-6. Set `SUPERADMIN_EMAIL` to your Google email
+1. Push code to GitHub
+2. Go to https://render.com → New → PostgreSQL
+   - Name: `nutrition-db`, Plan: Free → Create
+3. New → Web Service → Connect repo → select `backend/` folder
+   - Build: `pip install -r requirements.txt`
+   - Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+4. Add env vars:
+   - `DATABASE_URL` → copy Internal Database URL from the PostgreSQL service
+   - `TELEGRAM_BOT_TOKEN`
+   - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+   - `JWT_SECRET` (any random 32+ char string)
+   - `FRONTEND_URL` → your Vercel URL
+   - `SUPERADMIN_EMAIL` → your Google email (gets superadmin on first login)
+   - `GROQ_API_KEY` → optional, can also be set from admin panel after deploy
 
-## 6. Frontend (Vercel)
+> Tables are created automatically on first startup — no migration needed.
 
-1. Push `frontend/` folder to a GitHub repo
-2. Go to https://vercel.com → New Project → Import repo
-3. Add env vars:
-   - `NEXT_PUBLIC_API_URL` = your Render URL (e.g. https://nutrition-assistant-api.onrender.com)
+## 4. Frontend (Vercel)
+
+1. Go to https://vercel.com → New Project → Import `frontend/` folder
+2. Add env vars:
+   - `NEXT_PUBLIC_API_URL` = your Render web service URL
    - `NEXT_PUBLIC_GOOGLE_CLIENT_ID` = your Google Client ID
+
+## 5. Register Telegram Webhook
+
+After backend is live:
+```bash
+./scripts/register_webhook.sh
+# or manually:
+curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://your-render-app.onrender.com/webhook/<TOKEN_SUFFIX>"
+```
+TOKEN_SUFFIX = everything after the `:` in your bot token
+
+## 6. Set Groq API Key
+
+Two options:
+- **Env var**: Set `GROQ_API_KEY` in Render dashboard
+- **Admin panel**: Log in → Configuration page → enter key (takes priority over env var)
+
+Get your key at https://console.groq.com → API Keys (free tier)
 
 ## 7. UptimeRobot (keep Render awake)
 
-1. Go to https://uptimerobot.com → Add Monitor
-2. Type: HTTP(s)
-3. URL: `https://your-render-app.onrender.com/health`
-4. Interval: 5 minutes
-
-## 8. Register Telegram Webhook
-
-After backend is live on Render:
-```bash
-curl "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook?url=https://your-render-app.onrender.com/webhook/<TOKEN_SUFFIX>"
-```
+1. https://uptimerobot.com → Add Monitor
+2. URL: `https://your-render-app.onrender.com/health`
+3. Interval: 5 minutes
 
 ## Local Development
 
@@ -75,13 +72,13 @@ curl "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook?url=https://your-r
 ```bash
 cd backend
 pip install -r requirements.txt
-cp .env.example .env   # fill in values
+cp .env.example .env   # fill in values, set DATABASE_URL=sqlite+aiosqlite:///./dev.db
 uvicorn app.main:app --reload
 ```
 
 ### Frontend
 ```bash
 cd frontend
-cp .env.local.example .env.local   # fill in values
+cp .env.local.example .env.local
 npm run dev
 ```

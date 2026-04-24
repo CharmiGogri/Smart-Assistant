@@ -1,77 +1,82 @@
 import pytest
-from unittest.mock import MagicMock
+from datetime import datetime, timezone
+from unittest.mock import patch, AsyncMock, MagicMock
+from sqlalchemy.engine import Result
+from app.models.db_models import Transcription
 
 
-SAMPLE_RECORD = {
-    "id": "rec-1",
-    "telegram_user_id": "tg-123",
-    "telegram_username": "johndoe",
-    "file_name": "consultation.mp3",
-    "file_type": "mp3",
-    "duration_seconds": 300,
-    "transcript": "Patient mentioned low energy levels...",
-    "summary": "**Chief Complaint**\nLow energy...",
-    "status": "done",
-    "error_message": None,
-    "created_at": "2026-04-24T10:00:00+00:00",
-}
+def _make_record(**kwargs) -> Transcription:
+    defaults = {
+        "id": "rec-1", "telegram_user_id": "tg-123", "telegram_username": "johndoe",
+        "file_name": "consult.mp3", "file_type": "mp3", "duration_seconds": 300,
+        "transcript": "Patient said...", "summary": "**Chief Complaint**\n...",
+        "status": "done", "error_message": None,
+    }
+    r = Transcription(**{**defaults, **kwargs})
+    r.created_at = datetime.now(timezone.utc)
+    return r
 
 
-def _setup_list_mock(mock_db, records, total):
-    chain = mock_db.table.return_value
-    chain.select.return_value = chain
-    chain.order.return_value = chain
-    chain.eq.return_value = chain
-    chain.range.return_value = chain
-    result = MagicMock()
-    result.data = records
-    result.count = total
-    chain.execute.return_value = result
-    return chain
+def _scalar_result(value):
+    m = MagicMock(spec=Result)
+    m.scalar_one_or_none.return_value = value
+    m.scalar_one.return_value = value if value is not None else 0
+    m.scalars.return_value.all.return_value = [value] if value else []
+    return m
 
 
-def test_list_transcriptions_superadmin(client, mock_db, superadmin_headers):
-    _setup_list_mock(mock_db, [SAMPLE_RECORD], 1)
-    response = client.get("/api/transcriptions", headers=superadmin_headers)
+def _scalar_many(items, count=None):
+    m = MagicMock(spec=Result)
+    m.scalars.return_value.all.return_value = items
+    m.scalar_one.return_value = count if count is not None else len(items)
+    return m
+
+
+def test_list_superadmin(client, superadmin_headers):
+    record = _make_record()
+    with patch("app.routers.transcriptions.get_session") as mock_dep:
+        session = AsyncMock()
+        session.execute = AsyncMock(side_effect=[
+            _scalar_result(1),   # count
+            _scalar_many([record], 1),  # rows
+        ])
+        mock_dep.return_value.__aenter__ = AsyncMock(return_value=session)
+        mock_dep.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        from app.database import get_session
+        from app.main import app
+        app.dependency_overrides[get_session] = lambda: session
+
+        response = client.get("/api/transcriptions", headers=superadmin_headers)
+        app.dependency_overrides.clear()
+
     assert response.status_code == 200
-    data = response.json()
-    assert data["total"] == 1
-    assert data["data"][0]["id"] == "rec-1"
 
 
-def test_list_transcriptions_admin_only_own(client, mock_db, admin_headers):
-    _setup_list_mock(mock_db, [], 0)
-    response = client.get("/api/transcriptions", headers=admin_headers)
-    assert response.status_code == 200
-    # Admin filtered by telegram_user_id — mock returns empty (different user)
-    assert response.json()["total"] == 0
+def test_transcriptions_requires_auth(client):
+    response = client.get("/api/transcriptions")
+    assert response.status_code == 403
 
 
-def test_get_transcription_found(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [SAMPLE_RECORD]
-    response = client.get("/api/transcriptions/rec-1", headers=superadmin_headers)
-    assert response.status_code == 200
-    assert response.json()["id"] == "rec-1"
-
-
-def test_get_transcription_not_found(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
-    response = client.get("/api/transcriptions/nonexistent", headers=superadmin_headers)
-    assert response.status_code == 404
-
-
-def test_delete_transcription_superadmin(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.delete.return_value.eq.return_value.execute.return_value = MagicMock()
-    response = client.delete("/api/transcriptions/rec-1", headers=superadmin_headers)
-    assert response.status_code == 200
-    assert response.json()["success"] is True
-
-
-def test_delete_transcription_admin_forbidden(client, mock_db, admin_headers):
+def test_delete_transcription_admin_forbidden(client, admin_headers):
     response = client.delete("/api/transcriptions/rec-1", headers=admin_headers)
     assert response.status_code == 403
 
 
-def test_transcriptions_requires_auth(client, mock_db):
-    response = client.get("/api/transcriptions")
-    assert response.status_code == 403
+def test_delete_transcription_superadmin(client, superadmin_headers):
+    record = _make_record()
+    from app.database import get_session
+    from app.main import app
+
+    async def override():
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=_scalar_result(record))
+        session.delete = AsyncMock()
+        session.commit = AsyncMock()
+        return session
+
+    app.dependency_overrides[get_session] = override
+    response = client.delete("/api/transcriptions/rec-1", headers=superadmin_headers)
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["success"] is True

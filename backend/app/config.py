@@ -3,14 +3,12 @@ from functools import lru_cache
 
 
 class Settings(BaseSettings):
+    database_url: str = "sqlite+aiosqlite:///./test.db"
+
     telegram_bot_token: str
     telegram_webhook_secret: str = ""
 
-    groq_api_key: str
-
-    supabase_url: str
-    supabase_anon_key: str
-    supabase_service_key: str
+    groq_api_key: str = ""
 
     google_client_id: str
     google_client_secret: str

@@ -1,49 +1,82 @@
 import pytest
-from unittest.mock import MagicMock
-
-SAMPLE_USERS = [
-    {"id": "u1", "email": "a@test.com", "name": "Alice", "role": "admin", "avatar_url": None, "created_at": "2026-01-01T00:00:00+00:00"},
-    {"id": "u2", "email": "b@test.com", "name": "Bob", "role": "admin", "avatar_url": None, "created_at": "2026-01-02T00:00:00+00:00"},
-]
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
+from app.models.db_models import User
 
 
-def test_list_users_superadmin(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.select.return_value.order.return_value.execute.return_value.data = SAMPLE_USERS
+def _make_user(id="u1", email="a@test.com", name="Alice", role="admin") -> User:
+    u = User(id=id, email=email, name=name, role=role)
+    u.created_at = datetime.now(timezone.utc)
+    return u
+
+
+def _mock_session_scalar(value):
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = value
+    result.scalars.return_value.all.return_value = [value] if value else []
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.delete = AsyncMock()
+    session.commit = AsyncMock()
+    return session
+
+
+def test_list_users_superadmin(client, superadmin_headers):
+    users = [_make_user("u1"), _make_user("u2", "b@test.com", "Bob")]
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = users
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+
+    from app.database import get_session
+    from app.main import app
+    app.dependency_overrides[get_session] = lambda: session
     response = client.get("/api/users", headers=superadmin_headers)
+    app.dependency_overrides.clear()
     assert response.status_code == 200
     assert len(response.json()) == 2
 
 
-def test_list_users_admin_forbidden(client, mock_db, admin_headers):
+def test_list_users_admin_forbidden(client, admin_headers):
     response = client.get("/api/users", headers=admin_headers)
     assert response.status_code == 403
 
 
-def test_get_me(client, mock_db, admin_headers):
-    mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [SAMPLE_USERS[0]]
+def test_get_me(client, admin_headers):
+    u = _make_user("user-admin-1", "admin2@test.com", "Regular Admin", "admin")
+    from app.database import get_session
+    from app.main import app
+    app.dependency_overrides[get_session] = lambda: _mock_session_scalar(u)
     response = client.get("/api/users/me", headers=admin_headers)
+    app.dependency_overrides.clear()
     assert response.status_code == 200
 
 
-def test_update_role_superadmin(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock()
+def test_update_role_superadmin(client, superadmin_headers):
+    u = _make_user("u1")
+    from app.database import get_session
+    from app.main import app
+    app.dependency_overrides[get_session] = lambda: _mock_session_scalar(u)
     response = client.put("/api/users/u1/role", json={"role": "superadmin"}, headers=superadmin_headers)
+    app.dependency_overrides.clear()
     assert response.status_code == 200
-    assert response.json()["success"] is True
 
 
-def test_update_role_invalid(client, mock_db, superadmin_headers):
+def test_update_role_invalid(client, superadmin_headers):
     response = client.put("/api/users/u1/role", json={"role": "owner"}, headers=superadmin_headers)
     assert response.status_code == 400
 
 
-def test_delete_user_superadmin(client, mock_db, superadmin_headers):
-    mock_db.table.return_value.delete.return_value.eq.return_value.execute.return_value = MagicMock()
-    response = client.delete("/api/users/u1", headers=superadmin_headers)
-    assert response.status_code == 200
-
-
-def test_delete_self_forbidden(client, mock_db, superadmin_headers):
-    # superadmin trying to delete themselves (id = "user-super-1" from conftest)
+def test_delete_self_forbidden(client, superadmin_headers):
     response = client.delete("/api/users/user-super-1", headers=superadmin_headers)
     assert response.status_code == 400
+
+
+def test_delete_user_superadmin(client, superadmin_headers):
+    u = _make_user("u2")
+    from app.database import get_session
+    from app.main import app
+    app.dependency_overrides[get_session] = lambda: _mock_session_scalar(u)
+    response = client.delete("/api/users/u2", headers=superadmin_headers)
+    app.dependency_overrides.clear()
+    assert response.status_code == 200

@@ -1,12 +1,30 @@
-from supabase import create_client, Client
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase
 from app.config import get_settings
 
-_client: Client | None = None
+
+class Base(DeclarativeBase):
+    pass
 
 
-def get_db() -> Client:
-    global _client
-    if _client is None:
-        settings = get_settings()
-        _client = create_client(settings.supabase_url, settings.supabase_service_key)
-    return _client
+def _make_engine():
+    settings = get_settings()
+    url = settings.database_url
+    # Render provides postgres:// but SQLAlchemy needs postgresql+asyncpg://
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+    return create_async_engine(url, pool_pre_ping=True)
+
+
+engine = _make_engine()
+AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def get_session() -> AsyncSession:
+    async with AsyncSessionLocal() as session:
+        yield session
+
+
+async def create_tables():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)

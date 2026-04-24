@@ -1,29 +1,48 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.database import get_session
+from app.models.db_models import User
 from app.services.auth import get_current_user, require_superadmin
-from app.database import get_db
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
 
+def _user_dict(u: User) -> dict:
+    return {
+        "id": u.id,
+        "email": u.email,
+        "name": u.name,
+        "avatar_url": u.avatar_url,
+        "role": u.role,
+        "created_at": u.created_at.isoformat(),
+    }
+
+
 class UpdateRoleRequest(BaseModel):
-    role: str  # "admin" or "superadmin"
+    role: str
 
 
 @router.get("")
-async def list_users(user: dict = Depends(require_superadmin)):
-    db = get_db()
-    result = db.table("users").select("*").order("created_at", desc=True).execute()
-    return result.data
+async def list_users(
+    user: dict = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_session),
+):
+    rows = (await session.execute(select(User).order_by(User.created_at.desc()))).scalars().all()
+    return [_user_dict(u) for u in rows]
 
 
 @router.get("/me")
-async def get_me(user: dict = Depends(get_current_user)):
-    db = get_db()
-    result = db.table("users").select("*").eq("id", user["sub"]).execute()
-    if not result.data:
+async def get_me(
+    user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    result = await session.execute(select(User).where(User.id == user["sub"]))
+    u = result.scalar_one_or_none()
+    if not u:
         raise HTTPException(status_code=404, detail="User not found")
-    return result.data[0]
+    return _user_dict(u)
 
 
 @router.put("/{user_id}/role")
@@ -31,20 +50,30 @@ async def update_role(
     user_id: str,
     body: UpdateRoleRequest,
     user: dict = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_session),
 ):
     if body.role not in ("admin", "superadmin"):
         raise HTTPException(status_code=400, detail="Invalid role")
-
-    db = get_db()
-    db.table("users").update({"role": body.role}).eq("id", user_id).execute()
+    result = await session.execute(select(User).where(User.id == user_id))
+    u = result.scalar_one_or_none()
+    if not u:
+        raise HTTPException(status_code=404, detail="User not found")
+    u.role = body.role
+    await session.commit()
     return {"success": True}
 
 
 @router.delete("/{user_id}")
-async def delete_user(user_id: str, user: dict = Depends(require_superadmin)):
+async def delete_user(
+    user_id: str,
+    user: dict = Depends(require_superadmin),
+    session: AsyncSession = Depends(get_session),
+):
     if user_id == user["sub"]:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")
-
-    db = get_db()
-    db.table("users").delete().eq("id", user_id).execute()
+    result = await session.execute(select(User).where(User.id == user_id))
+    u = result.scalar_one_or_none()
+    if u:
+        await session.delete(u)
+        await session.commit()
     return {"success": True}

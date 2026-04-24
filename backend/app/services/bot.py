@@ -2,14 +2,23 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from telegram import Update, Bot
+from telegram import Update
 from telegram.ext import Application, MessageHandler, CommandHandler, filters, ContextTypes
+from sqlalchemy import select
 from app.config import get_settings
-from app.database import get_db
+from app.database import AsyncSessionLocal
+from app.models.db_models import Transcription, Setting
 from app.services.transcriber import transcribe_file, ALL_SUPPORTED
-from app.services.summarizer import summarize_transcript
+from app.services.summarizer import summarize_transcript, DEFAULT_SUMMARY_FORMAT
 
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20MB
+
+
+async def _get_setting(key: str) -> str | None:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(Setting).where(Setting.key == key))
+        setting = result.scalar_one_or_none()
+        return setting.value if setting else None
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -36,8 +45,6 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
     user = message.from_user
-
-    # Determine file object from message type
     file_obj = None
     file_name = "file"
 
@@ -74,82 +81,78 @@ async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     processing_msg = await message.reply_text("⏳ Processing your file... This may take up to 60 seconds.")
 
-    db = get_db()
     record_id = None
-
     try:
-        # Create pending record
-        record = db.table("transcriptions").insert({
-            "telegram_user_id": str(user.id),
-            "telegram_username": user.username or user.first_name,
-            "file_name": file_name,
-            "file_type": Path(file_name).suffix.lower().lstrip("."),
-            "status": "processing",
-        }).execute()
+        # Fetch API key and summary format from DB (fall back to env vars)
+        settings = get_settings()
+        groq_api_key = await _get_setting("groq_api_key") or settings.groq_api_key
+        summary_format = await _get_setting("summary_format") or DEFAULT_SUMMARY_FORMAT
 
-        record_id = record.data[0]["id"]
+        if not groq_api_key:
+            raise RuntimeError("Groq API key is not configured. Ask your admin to set it in the admin panel.")
 
-        # Download file
+        async with AsyncSessionLocal() as session:
+            record = Transcription(
+                telegram_user_id=str(user.id),
+                telegram_username=user.username or user.first_name,
+                file_name=file_name,
+                file_type=Path(file_name).suffix.lower().lstrip("."),
+                status="processing",
+            )
+            session.add(record)
+            await session.commit()
+            await session.refresh(record)
+            record_id = record.id
+
+        # Download and transcribe
         with tempfile.TemporaryDirectory() as tmp_dir:
             tg_file = await context.bot.get_file(file_obj.file_id)
             local_path = os.path.join(tmp_dir, file_name)
             await tg_file.download_to_drive(local_path)
-
-            # Transcribe
-            transcript, duration = await transcribe_file(local_path)
+            transcript, duration = await transcribe_file(local_path, groq_api_key)
 
         # Summarize
         date_str = datetime.now(timezone.utc).strftime("%d %b %Y")
-        mins = duration // 60
-        secs = duration % 60
+        mins, secs = divmod(duration, 60)
         duration_str = f"{mins}m {secs}s" if mins else f"{secs}s"
 
-        summary = await summarize_transcript(transcript, date_str, duration_str)
+        system_prompt = summary_format.format(date=date_str, duration=duration_str)
+        summary = await summarize_transcript(transcript, date_str, duration_str, groq_api_key, system_prompt)
 
-        # Update record
-        db.table("transcriptions").update({
-            "transcript": transcript,
-            "summary": summary,
-            "duration_seconds": duration,
-            "status": "done",
-        }).eq("id", record_id).execute()
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(select(Transcription).where(Transcription.id == record_id))
+            rec = result.scalar_one()
+            rec.transcript = transcript
+            rec.summary = summary
+            rec.duration_seconds = duration
+            rec.status = "done"
+            await session.commit()
 
-        # Delete processing message
         await processing_msg.delete()
 
-        # Send summary
-        await message.reply_text(
-            f"📋 *CONSULTATION SUMMARY*\n\n{summary}",
-            parse_mode="Markdown"
-        )
+        await message.reply_text(f"📋 *CONSULTATION SUMMARY*\n\n{summary}", parse_mode="Markdown")
 
-        # Send transcript (split if too long)
         transcript_header = "📝 *FULL TRANSCRIPT*\n\n"
-        max_len = 4096 - len(transcript_header)
-
-        if len(transcript) <= max_len:
-            await message.reply_text(
-                f"{transcript_header}{transcript}",
-                parse_mode="Markdown"
-            )
+        if len(transcript) <= (4096 - len(transcript_header)):
+            await message.reply_text(f"{transcript_header}{transcript}", parse_mode="Markdown")
         else:
-            # Split into chunks
-            chunks = [transcript[i:i+4000] for i in range(0, len(transcript), 4000)]
+            chunks = [transcript[i:i + 4000] for i in range(0, len(transcript), 4000)]
             for idx, chunk in enumerate(chunks):
-                prefix = transcript_header if idx == 0 else f"📝 *TRANSCRIPT (cont. {idx+1})*\n\n"
+                prefix = transcript_header if idx == 0 else f"📝 *TRANSCRIPT (cont. {idx + 1})*\n\n"
                 await message.reply_text(f"{prefix}{chunk}", parse_mode="Markdown")
 
     except Exception as e:
         error_msg = str(e)
         if record_id:
-            db.table("transcriptions").update({
-                "status": "failed",
-                "error_message": error_msg[:500],
-            }).eq("id", record_id).execute()
+            async with AsyncSessionLocal() as session:
+                result = await session.execute(select(Transcription).where(Transcription.id == record_id))
+                rec = result.scalar_one_or_none()
+                if rec:
+                    rec.status = "failed"
+                    rec.error_message = error_msg[:500]
+                    await session.commit()
 
-        await processing_msg.edit_text(
-            f"❌ Processing failed: {error_msg[:200]}\n\nPlease try again."
-        )
+        await processing_msg.edit_text(f"❌ Processing failed: {error_msg[:200]}\n\nPlease try again.")
 
 
 def build_application() -> Application:

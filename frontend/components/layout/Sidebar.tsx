@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
-  LayoutDashboard, FileText, Settings, Users, LogOut,
+  LayoutDashboard, FileText, Settings, Users, LogOut, KeyRound,
 } from "lucide-react";
 
 const navItems = [
@@ -14,6 +14,7 @@ const navItems = [
 const adminItems = [
   { href: "/settings", label: "Summary Format", icon: Settings },
   { href: "/users", label: "Users", icon: Users },
+  { href: "/configuration", label: "Configuration", icon: KeyRound },
 ];
 
 export default function Sidebar() {
