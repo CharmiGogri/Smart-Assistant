@@ -14,12 +14,21 @@ telegram_app = None
 async def lifespan(app: FastAPI):
     global telegram_app
     await create_tables()
-    telegram_app = build_application()
-    await telegram_app.initialize()
-    await telegram_app.start()
+    token = get_settings().telegram_bot_token
+    if token and not token.startswith("PLACEHOLDER"):
+        try:
+            telegram_app = build_application()
+            await telegram_app.initialize()
+            await telegram_app.start()
+        except Exception as e:
+            print(f"[WARN] Telegram bot failed to start: {e}")
+            telegram_app = None
+    else:
+        print("[WARN] TELEGRAM_BOT_TOKEN not set — bot disabled until token is configured")
     yield
-    await telegram_app.stop()
-    await telegram_app.shutdown()
+    if telegram_app:
+        await telegram_app.stop()
+        await telegram_app.shutdown()
 
 
 app = FastAPI(title="Nutrition Assistant API", lifespan=lifespan)
@@ -49,6 +58,8 @@ async def health():
 
 @app.post("/webhook/{token}")
 async def telegram_webhook(token: str, request: Request):
+    if not telegram_app:
+        raise HTTPException(status_code=503, detail="Bot not configured")
     settings = get_settings()
     if token != settings.telegram_bot_token.split(":")[1]:
         raise HTTPException(status_code=403, detail="Forbidden")
