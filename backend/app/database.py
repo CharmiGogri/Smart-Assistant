@@ -10,9 +10,11 @@ class Base(DeclarativeBase):
 def _make_engine():
     settings = get_settings()
     url = settings.database_url
-    # Render provides postgres:// but SQLAlchemy needs postgresql+asyncpg://
+    # Render provides postgres:// or postgresql:// — SQLAlchemy needs postgresql+asyncpg://
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     return create_async_engine(url, pool_pre_ping=True)
 
 
